@@ -1,0 +1,538 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Recipe Finder</title>
+  <style>
+    :root {
+      --card-bg: #fff;
+      --page-bg: #f6f8fa;
+      --accent: #ff6b35;
+      --muted: #666;
+      --shadow: 0 6px 18px rgba(20,20,30,0.06);
+      font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+    }
+    body {
+      margin: 0;
+      background: var(--page-bg);
+      color: #111;
+      line-height: 1.45;
+      padding: 28px;
+    }
+    .app {
+      max-width: 980px;
+      margin: 0 auto;
+    }
+    header {
+      display:flex;
+      gap:16px;
+      align-items:center;
+      margin-bottom:20px;
+    }
+    h1 {
+      margin:0;
+      font-size:1.4rem;
+      letter-spacing:-0.2px;
+    }
+    .search-row {
+      display:flex;
+      gap:8px;
+      width:100%;
+      margin-top:8px;
+    }
+    input[type="search"] {
+      flex:1;
+      padding:10px 12px;
+      border-radius:10px;
+      border:1px solid #e2e6ea;
+      font-size:1rem;
+      outline:none;
+      box-shadow: none;
+    }
+    button {
+      background: var(--accent);
+      color: white;
+      border: none;
+      padding: 10px 14px;
+      border-radius:10px;
+      cursor: pointer;
+      font-weight:600;
+    }
+    button.secondary {
+      background:transparent;
+      color: var(--accent);
+      border:1px solid #ffd6c4;
+    }
+    .controls {
+      display:flex;
+      gap:8px;
+      align-items:center;
+    }
+    #recipeContainer {
+      margin-top:20px;
+      display:grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap:16px;
+    }
+    .card {
+      background:var(--card-bg);
+      border-radius:12px;
+      box-shadow:var(--shadow);
+      overflow:hidden;
+      display:flex;
+      flex-direction:column;
+    }
+    .thumb {
+      width:100%;
+      aspect-ratio: 4/3;
+      object-fit:cover;
+      display:block;
+    }
+    .card-body {
+      padding:12px;
+      flex:1;
+      display:flex;
+      flex-direction:column;
+      gap:8px;
+    }
+    .title {
+      font-size:1rem;
+      margin:0;
+      font-weight:700;
+    }
+    .meta {
+      font-size:0.86rem;
+      color:var(--muted);
+    }
+    .card-actions {
+      margin-top:auto;
+      display:flex;
+      gap:8px;
+    }
+    .empty {
+      grid-column:1/-1;
+      text-align:center;
+      color:var(--muted);
+      padding:36px;
+      background:linear-gradient(180deg, rgba(255,255,255,0.6), transparent);
+      border-radius:12px;
+    }
+    .loader {
+      display:inline-block;
+      width:20px;height:20px;border-radius:50%;
+      border:3px solid rgba(0,0,0,0.08);
+      border-top-color:var(--accent);
+      animation:spin 0.9s linear infinite;
+      vertical-align:middle;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Modal */
+    .modal-backdrop {
+      position:fixed;
+      inset:0;
+      background:rgba(10,10,12,0.55);
+      display:flex;
+      align-items:center;
+      justify-content:center;
+      z-index:1000;
+      padding:20px;
+    }
+    .modal {
+      width:100%;
+      max-width:820px;
+      max-height:90vh;
+      overflow:auto;
+      background:white;
+      border-radius:12px;
+      box-shadow:var(--shadow);
+      padding:18px;
+    }
+    .modal-header { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+    .ingredients { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:8px; }
+    .youtube-embed { width:100%; aspect-ratio: 16/9; background:#000; display:block; }
+    @media (max-width:560px) {
+      .ingredients { grid-template-columns:1fr; }
+      header { flex-direction:column; align-items:flex-start; gap:12px; }
+      .search-row { width:100%; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div>
+        <h1>Recipe Finder 🍳</h1>
+        <div style="font-size:0.9rem; color:var(--muted)">Search meals from TheMealDB</div>
+      </div>
+
+      <div class="controls" style="margin-left:auto;">
+        <div class="search-row" style="width:420px; min-width:200px;">
+          <input id="searchInput" type="search" placeholder="e.g. Arrabiata, Chicken, Curry..." aria-label="Search recipes">
+          <button id="searchBtn" title="Search">Search</button>
+          <button id="clearBtn" class="secondary" title="Clear">Clear</button>
+        </div>
+      </div>
+    </header>
+
+    <div id="status" aria-live="polite" style="color:var(--muted); font-size:0.95rem;">Type and press Enter or click Search.</div>
+
+    <main id="recipeContainer" aria-live="polite"></main>
+  </div>
+
+  <!-- Modal placeholder -->
+  <div id="modalRoot"></div>
+
+  <script>
+    // ---------- Utility & state ----------
+    const apiBase = 'https://www.themealdb.com/api/json/v1/1';
+    const recipeContainer = document.getElementById('recipeContainer');
+    const searchInput = document.getElementById('searchInput');
+    const searchBtn = document.getElementById('searchBtn');
+    const clearBtn = document.getElementById('clearBtn');
+    const status = document.getElementById('status');
+    const modalRoot = document.getElementById('modalRoot');
+
+    const cache = new Map(); // cache query -> meals
+    const recipeCache = new Map(); // cache id -> meal
+
+    let activeFetchController = null;
+    let debounceTimer = null;
+
+    // Safe URL validator for external links (basic)
+    function isSafeUrl(url) {
+      try {
+        const u = new URL(url);
+        return ['http:', 'https:'].includes(u.protocol);
+      } catch (e) {
+        return false;
+      }
+    }
+
+    // Create a DOM element quickly
+    function el(tag, options = {}) {
+      const node = document.createElement(tag);
+      if (options.class) node.className = options.class;
+      if (options.text) node.textContent = options.text;
+      if (options.html) node.innerHTML = options.html;
+      if (options.src) node.src = options.src;
+      if (options.alt) node.alt = options.alt;
+      if (options.href) node.href = options.href;
+      if (options.type) node.type = options.type;
+      if (options.attrs) {
+        for (const [k,v] of Object.entries(options.attrs)) node.setAttribute(k,v);
+      }
+      return node;
+    }
+
+    // ---------- Rendering ----------
+    function renderEmpty(message) {
+      recipeContainer.innerHTML = '';
+      const box = el('div', { class: 'empty' });
+      box.textContent = message || 'No results';
+      recipeContainer.appendChild(box);
+    }
+
+    function renderLoader(msg = 'Loading...') {
+      status.innerHTML = '';
+      const loader = el('span', { class: 'loader' });
+      status.appendChild(loader);
+      const t = el('span', { text: ' ' + msg });
+      status.appendChild(t);
+    }
+
+    function clearStatus() {
+      status.textContent = '';
+    }
+
+    function renderSearchResults(meals, query) {
+      recipeContainer.innerHTML = '';
+      if (!meals || meals.length === 0) {
+        renderEmpty(`No recipes found for "${query}".`);
+        return;
+      }
+
+      meals.forEach(meal => {
+        const card = el('article', { class: 'card', attrs: { 'data-id': meal.idMeal } });
+
+        const img = el('img', { class: 'thumb', attrs: { loading: 'lazy', alt: meal.strMeal || 'Meal' } });
+        img.src = meal.strMealThumb || fallbackImage();
+        img.onerror = () => img.src = fallbackImage();
+        card.appendChild(img);
+
+        const body = el('div', { class: 'card-body' });
+        const title = el('h3', { class: 'title', text: meal.strMeal || 'Unknown' });
+        const meta = el('div', { class: 'meta', text: meal.strCategory ? `${meal.strCategory} · ${meal.strArea || 'Unknown area'}` : (meal.strArea || '') });
+
+        const actions = el('div', { class: 'card-actions' });
+        const viewBtn = el('button', { text: 'View' });
+        viewBtn.type = 'button';
+        viewBtn.dataset.action = 'view';
+        viewBtn.dataset.id = meal.idMeal;
+
+        actions.appendChild(viewBtn);
+
+        body.appendChild(title);
+        body.appendChild(meta);
+        body.appendChild(actions);
+        card.appendChild(body);
+
+        recipeContainer.appendChild(card);
+
+        // prime recipeCache with partial meal (so showRecipe can avoid re-fetch)
+        recipeCache.set(meal.idMeal, meal);
+      });
+
+      clearStatus();
+    }
+
+    function fallbackImage() {
+      // simple data URL or placeholder
+      return 'data:image/svg+xml;utf8,' + encodeURIComponent(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="100%" height="100%" fill="#efefef"/><text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" font-family="Arial" font-size="20" fill="#aaa">No image</text></svg>'
+      );
+    }
+
+    // ---------- Fetching ----------
+    async function fetchMealsByName(query) {
+      const q = query.trim();
+      if (!q) return [];
+      if (cache.has(q)) return cache.get(q);
+
+      // cancel previous fetch if still running
+      if (activeFetchController) activeFetchController.abort();
+      activeFetchController = new AbortController();
+
+      try {
+        const url = `${apiBase}/search.php?s=${encodeURIComponent(q)}`;
+        const resp = await fetch(url, { signal: activeFetchController.signal });
+        if (!resp.ok) throw new Error('Network response not ok: ' + resp.status);
+        const data = await resp.json();
+        const meals = data.meals || [];
+        cache.set(q, meals);
+        return meals;
+      } catch (err) {
+        if (err.name === 'AbortError') {
+          // aborted - return empty to avoid UI error
+          return [];
+        }
+        console.error(err);
+        throw err;
+      } finally {
+        activeFetchController = null;
+      }
+    }
+
+    async function fetchMealById(id) {
+      if (recipeCache.has(id) && recipeCache.get(id).strInstructions) {
+        // if we already have full details (has instructions), return cached
+        return recipeCache.get(id);
+      }
+      try {
+        const url = `${apiBase}/lookup.php?i=${encodeURIComponent(id)}`;
+        const resp = await fetch(url);
+        if (!resp.ok) throw new Error('Network response not ok: ' + resp.status);
+        const data = await resp.json();
+        const meal = (data.meals && data.meals[0]) || null;
+        if (meal) recipeCache.set(id, meal);
+        return meal;
+      } catch (err) {
+        console.error(err);
+        throw err;
+      }
+    }
+
+    // ---------- Actions ----------
+    async function searchRecipe(queryFromInput = null) {
+      const query = (queryFromInput !== null) ? queryFromInput : searchInput.value.trim();
+      if (!query) {
+        renderEmpty('Please enter a recipe name 🍽️');
+        return;
+      }
+      renderLoader('Searching...');
+      try {
+        const meals = await fetchMealsByName(query);
+        renderSearchResults(meals, query);
+      } catch (err) {
+        renderEmpty('Something went wrong. Try again later.');
+      }
+    }
+
+    // Debounced call helper
+    function debounceSearch(wait = 350) {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        searchRecipe();
+      }, wait);
+    }
+
+    // Show recipe detail modal
+    async function showRecipeModal(id) {
+      renderLoader('Loading recipe...');
+      try {
+        const meal = await fetchMealById(id);
+        if (!meal) {
+          renderEmpty('Recipe not found.');
+          return;
+        }
+        clearStatus();
+        openModalForMeal(meal);
+      } catch (err) {
+        renderEmpty('Failed to load recipe. Try again later.');
+      }
+    }
+
+    // ---------- Modal builder ----------
+    function openModalForMeal(meal) {
+      modalRoot.innerHTML = ''; // clear previous
+      const backdrop = el('div', { class: 'modal-backdrop', attrs: { role: 'dialog', 'aria-modal': 'true' }});
+      const modal = el('div', { class: 'modal' });
+
+      const hdr = el('div', { class: 'modal-header' });
+      const title = el('h2', { text: meal.strMeal || 'Recipe' });
+      const closeBtn = el('button', { text: 'Close' });
+      closeBtn.type = 'button';
+      closeBtn.addEventListener('click', closeModal);
+
+      hdr.appendChild(title);
+      hdr.appendChild(closeBtn);
+
+      const img = el('img', { attrs: { src: meal.strMealThumb || fallbackImage(), alt: meal.strMeal || 'Meal image', loading: 'lazy' }, class: 'thumb' });
+
+      const meta = el('div', { class: 'meta', html: `<strong>Category:</strong> ${escapeHtml(meal.strCategory || 'N/A')} · <strong>Area:</strong> ${escapeHtml(meal.strArea || 'N/A')}` });
+
+      const ingrTitle = el('h3', { text: 'Ingredients' });
+      const ingredientsGrid = el('div', { class: 'ingredients' });
+
+      // Build list of ingredients
+      const ingredients = [];
+      for (let i = 1; i <= 20; i++) {
+        const ing = (meal[`strIngredient${i}`] || '').trim();
+        const measure = (meal[`strMeasure${i}`] || '').trim();
+        if (ing) ingredients.push({ ing, measure });
+      }
+      if (ingredients.length === 0) {
+        ingredientsGrid.textContent = 'No ingredients listed.';
+      } else {
+        // split into two columns: create small ULs
+        const leftUl = el('ul'), rightUl = el('ul');
+        ingredients.forEach((it, idx) => {
+          const li = el('li', { text: `${it.measure ? it.measure + ' ' : ''}${it.ing}` });
+          (idx % 2 === 0 ? leftUl : rightUl).appendChild(li);
+        });
+        ingredientsGrid.appendChild(leftUl);
+        ingredientsGrid.appendChild(rightUl);
+      }
+
+      const instructTitle = el('h3', { text: 'Instructions' });
+      const instr = el('p', { text: meal.strInstructions || 'No instructions.' });
+
+      modal.appendChild(hdr);
+      modal.appendChild(img);
+      modal.appendChild(meta);
+      modal.appendChild(ingrTitle);
+      modal.appendChild(ingredientsGrid);
+      modal.appendChild(instructTitle);
+      modal.appendChild(instr);
+
+      // Add link buttons if available
+      const btnRow = el('div', { style: 'margin-top:12px; display:flex; gap:8px; flex-wrap:wrap;' });
+      if (meal.strSource && isSafeUrl(meal.strSource)) {
+        const src = el('a', { text: 'Full Recipe (source)', attrs: { href: meal.strSource, target: '_blank', rel: 'noopener noreferrer' }});
+        btnRow.appendChild(src);
+      }
+      if (meal.strYoutube && isSafeUrl(meal.strYoutube)) {
+        const yt = new URL(meal.strYoutube);
+        // transform youtube url to embed if possible
+        let embedUrl = meal.strYoutube;
+        if (yt.hostname.includes('youtube.com') && yt.searchParams.get('v')) {
+          embedUrl = `https://www.youtube.com/embed/${yt.searchParams.get('v')}`;
+        } else if (yt.hostname.includes('youtu.be')) {
+          embedUrl = `https://www.youtube.com/embed/${yt.pathname.slice(1)}`;
+        }
+        // Add an embeddable iframe
+        const iframe = document.createElement('iframe');
+        iframe.className = 'youtube-embed';
+        iframe.setAttribute('allowfullscreen', '');
+        iframe.setAttribute('src', embedUrl);
+        iframe.style.border = '0';
+        modal.appendChild(el('h3', { text: 'Video' }));
+        modal.appendChild(iframe);
+      }
+
+      modal.appendChild(btnRow);
+      backdrop.appendChild(modal);
+      modalRoot.appendChild(backdrop);
+
+      // close when clicking backdrop (but not when clicking modal)
+      backdrop.addEventListener('click', (ev) => {
+        if (ev.target === backdrop) closeModal();
+      });
+
+      // trap focus (simple)
+      const focusables = modal.querySelectorAll('button, [href], input, textarea, select');
+      if (focusables.length) focusables[0].focus();
+      function closeModal() {
+        modalRoot.innerHTML = '';
+      }
+    }
+
+    // ---------- Events ----------
+    // Delegated click handling for recipeContainer
+    recipeContainer.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button[data-action="view"]');
+      if (!btn) return;
+      const id = btn.dataset.id;
+      if (id) showRecipeModal(id);
+    });
+
+    // Search button
+    searchBtn.addEventListener('click', () => searchRecipe());
+
+    // Clear input
+    clearBtn.addEventListener('click', () => {
+      searchInput.value = '';
+      cache.clear();
+      recipeContainer.innerHTML = '';
+      status.textContent = 'Cleared.';
+    });
+
+    // Enter in input -> search
+    searchInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        searchRecipe();
+      } else {
+        // debounce live search if user types
+        debounceSearch(600);
+      }
+    });
+
+    // friendly initial example searches on load
+    document.addEventListener('DOMContentLoaded', () => {
+      // Optionally run a small welcome search or leave blank
+      // searchRecipe('chicken');
+    });
+
+    // Small helper to escape HTML for inserted html strings (used rarely)
+    function escapeHtml(str) {
+      if (!str) return '';
+      return String(str)
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&#39;');
+    }
+
+    // Expose small functions for debugging in devtools (optional)
+    window._rf = {
+      searchRecipe,
+      fetchMealsByName,
+      fetchMealById,
+      cache
+    };
+  </script>
+</body>
+</html>
